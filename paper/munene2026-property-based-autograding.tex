@@ -1,0 +1,414 @@
+\input{common_preamble}
+
+\title{\Large\bfseries Property-Based Autograding of Computational Physics Assignments: Design, Mutation Analysis and Tolerance Calibration of a Grader That Tests Physics Rather Than Stored Output}
+\author{%
+  \textbf{Davis Munene}\\[2pt]
+  Department of Physics, Kenyatta University, Nairobi, Kenya\\
+  ORCID: \href{https://orcid.org/0009-0007-0111-4885}{0009-0007-0111-4885}\quad
+  Correspondence: \href{mailto:davismunenem@gmail.com}{davismunenem@gmail.com}}
+\date{Preprint, December 2026 \quad$\cdot$\quad Not peer reviewed}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent\textbf{Background.} Automated graders for programming assignments usually compare a submission's output with stored reference values. In computational physics this is a weak test: an incorrect integrator can match a reference over a short run, and fixed inputs allow stored output to pass.
+\textbf{Methods.} This paper describes an open-source grader that instead checks properties a correct method must have---bounded energy error, second-order convergence, time reversibility, the inverse-square force law, Newton's third law, conservation of momentum and actual motion---on inputs drawn at random for every run, with tolerances derived from the error behaviour of the intended method (velocity Verlet). The grader was evaluated by mutation analysis: fourteen submissions, comprising the reference, two correct alternatives or partial alternatives, and eleven faulty variants representing common student errors, were each graded with 40 random seeds, and the raw quantity behind each check was measured to calibrate tolerances.
+\textbf{Results.} The reference and an alternative symplectic method (kick--drift--kick leapfrog) scored 100/100 on all 40 seeds, so no correct submission was penalised. Ten of the eleven faulty submissions lost marks on every seed, with scores between 25 and 95. One fault---an $N$-body routine advanced with forward Euler while the oscillator and forces were correct---scored 100/100, revealing that the grader tested the oscillator integrator but not the $N$-body integrator. Calibration showed that the energy threshold leaves a margin of 2.0 above the reference's peak error of $(\omega\Delta t)^2/4=9.9\times10^{-4}$, and that the reversibility threshold of $10^{-9}$ sits inside the error range of fourth-order Runge--Kutta ($2.5\times10^{-10}$ to $1.8\times10^{-9}$), which made one score seed-dependent. Three additional $N$-body checks (energy over an eccentric orbit, reversal, and a half-orbit position test) detected the undetected fault with margins of more than four orders of magnitude.
+\textbf{Conclusions.} Property-based checks with randomised inputs and method-derived tolerances separate correct from incorrect physics reliably, but conservation checks alone are passed trivially by code that does nothing, and every integrator in an assignment needs its own dynamical check. Mutation analysis is an inexpensive way to find such gaps before students do. All code, submissions and analysis scripts are released openly.
+\end{abstract}
+
+\noindent\textbf{Keywords:} automated assessment; computational physics education; property-based testing; mutation analysis; symplectic integrators; velocity Verlet; reproducibility.
+
+\medskip
+\noindent\textbf{Software:} \href{https://doi.org/10.5281/zenodo.24863494}{doi:10.5281/zenodo.24863494};\\ source repository \url{https://github.com/dr-davismunene/physics-assessment-grader}.
+
+\tableofcontents
+\newpage
+
+%=====================================================================
+\section{Introduction}
+
+Computation is now central to the practice of physics, and there is broad agreement that it should be central to physics education. The AAPT's recommendations for computational physics in the undergraduate curriculum \cite{aapt2016} and recent commentary by Caballero and Odden \cite{caballero2024nphys} argue for integrating numerical methods throughout the curriculum rather than confining them to a single course. Integration brings an assessment problem: as more students write more simulation code, marking it by hand does not scale, and automated grading becomes attractive.
+
+Systematic reviews of automated assessment in computing education show that most tools grade correctness dynamically, primarily through unit tests that compare outputs with expected values \cite{messer2024review,paiva2022review}. For many programming tasks this is appropriate. For numerical physics it is not sufficient, for two reasons. First, different numerical methods produce different numbers, all of them approximations, and an incorrect method may agree with the reference to the tolerance of an output comparison over a short run. Forward Euler and velocity Verlet agree closely for a few oscillation periods at small time steps; they differ qualitatively only over long runs, where Euler's energy grows without bound. Second, if the inputs are fixed, a submission can return stored numbers and pass without computing anything.
+
+A different kind of test addresses both problems. A correct implementation of a given method has properties that can be checked without knowing the exact output: a symplectic integrator keeps the energy error bounded over long times \cite{leimkuhler2015md}; a second-order method reduces its global error by a factor of four when the time step is halved; velocity Verlet is time-reversible; pairwise forces obey Newton's third law. Software testing calls such checks metamorphic relations or property-based tests: necessary properties of the output, stated in terms of inputs, that remain checkable when the exact answer is unknown \cite{chen2018metamorphic}. Because the properties hold for any valid input, the inputs can be randomised, which defeats stored output.
+
+This paper describes and evaluates a grader built on this principle. Its contributions are:
+\begin{enumerate}
+\item A set of eight property checks for a standard assignment (a harmonic-oscillator integrator and a gravitational $N$-body code), each with a tolerance derived from the error behaviour of velocity Verlet rather than tuned to pass (Section~\ref{sec:design}).
+\item A mutation analysis of the grader \cite{papadakis2019mutation}: fourteen submissions, including eleven deliberately faulty variants modelled on common student errors, graded over 40 random seeds each (Sections~\ref{sec:method}--\ref{sec:results}).
+\item A calibration study of the raw quantities behind the checks, which exposes one threshold placed too close to an alternative method's error and one integrator left untested (Section~\ref{sec:calibration}).
+\item Three additional checks that close the gap found, with measured margins, and design rules for property-based grading derived from the results (Sections~\ref{sec:extension}--\ref{sec:discussion}).
+\end{enumerate}
+
+The grader is an open reference implementation of the approach the author uses for Python practicals in a university physics department; it contains no student work, and the faulty submissions were written by the author.
+
+%=====================================================================
+\section{Background and related work}\label{sec:related}
+
+\subsection{Automated assessment of programming work}
+Messer et al.\ \cite{messer2024review} reviewed 121 papers published between 2017 and 2021 on automated grading and feedback tools for programming education. They found that most tools assess correctness through dynamic techniques, chiefly unit testing, that few assess maintainability or documentation, and that evaluation datasets are frequently unavailable, which makes tools hard to compare. Paiva et al.\ \cite{paiva2022review} surveyed the state of the art in automated assessment of computer-science assignments, including the types of exercise supported, security measures and testing techniques. Neither review identifies physics-specific property checks as a common technique, and the present work addresses that gap for numerical physics.
+
+\subsection{Metamorphic and property-based testing}
+Scientific software often lacks a test oracle: the exact output is unknown, so it cannot be compared. Metamorphic testing addresses this by checking relations that must hold between inputs and outputs \cite{chen2018metamorphic}. Physical laws supply such relations directly. Conservation of energy and momentum, symmetry under time reversal, and scaling of error with step size are all necessary properties of a correct integrator for a Hamiltonian system \cite{leimkuhler2015md}, and they can be checked for any randomly chosen input.
+
+\subsection{Mutation analysis}
+Mutation analysis measures the strength of a test suite by seeding faults (mutants) into a correct program and counting how many the suite detects \cite{papadakis2019mutation}. A mutant that passes every test reveals either an equivalent program or a gap in the tests. Here the grader plays the role of the test suite, and the mutants are faulty student submissions.
+
+\subsection{Geometric integration}
+Velocity Verlet is second order, symplectic and time-reversible \cite{leimkuhler2015md}. For the harmonic oscillator $\ddot x=-\omega^2x$ its energy error does not grow secularly but oscillates, with a peak relative amplitude of $(\omega\Delta t)^2/4$ (Section~\ref{sec:calibration}). Forward Euler is first order and not symplectic, and its energy grows exponentially; semi-implicit (symplectic) Euler is symplectic but first order and not time-symmetric; explicit Runge--Kutta methods are neither symplectic nor time-symmetric, though RK4 is fourth order and very accurate over moderate times. These differences are exactly what the property checks are designed to detect.
+
+\subsection{Reproducible grading environments}
+Containers such as Docker package an operating system, interpreter and libraries into a portable image, so that code runs identically on different machines \cite{boettiger2015docker}. For grading, this ensures that every submission is marked in the same environment and allows untrusted code to run without network access.
+
+\subsection{AI and assessment in physics}
+Recent work has examined large language models as graders of physics solutions \cite{kortemeyer2023grading}. The present grader is deterministic and transparent, and its checks could serve as a verifiable component alongside such tools when grading code.
+
+%=====================================================================
+\section{Grader design}\label{sec:design}
+
+\subsection{Assignment interface}
+A submission is a single Python file defining three functions:
+\begin{lstlisting}
+simulate_oscillator(x0, v0, dt, n, omega)   # -> (xs, vs), length n + 1
+gravity_forces(pos, masses, g)              # -> (N, 2) array of forces
+simulate_nbody(pos, vel, masses, g, dt, n)  # -> (final_pos, final_vel)
+\end{lstlisting}
+The intended method is velocity Verlet:
+\begin{equation}
+x_{k+1}=x_k+v_k\Delta t+\tfrac12a_k\Delta t^2,\qquad v_{k+1}=v_k+\tfrac12(a_k+a_{k+1})\Delta t ,
+\end{equation}
+applied to the oscillator and to a two-dimensional $N$-body system with pairwise Newtonian forces $\mathbf F_{ij}=Gm_im_j(\mathbf r_j-\mathbf r_i)/|\mathbf r_j-\mathbf r_i|^3$.
+
+\subsection{Checks, tolerances and weights}
+Table~\ref{tab:checks} lists the eight checks. Parameters are drawn from a fresh random generator on every run unless a seed is fixed.
+
+\begin{table}[ht]
+\centering\small
+\caption{The eight checks of the released grader.}
+\label{tab:checks}
+\begin{tabularx}{\linewidth}{@{}lXlr@{}}
+\toprule
+Check & Property tested & Tolerance & Points \\
+\midrule
+Energy & Peak relative energy error over 500 periods, $\omega\Delta t=0.02\pi$ & $<2\times10^{-3}$ & 20 \\
+Period & Mean period from interpolated zero crossings equals $2\pi/\omega$ & $<5\times10^{-4}$ rel. & 10 \\
+Order & Observed order $p=\log_2(e_{\Delta t}/e_{\Delta t/2})$ from three step sizes & $1.8<p<2.2$ & 15 \\
+Reversibility & Forward 2{,}000 steps, reverse velocity, 2{,}000 steps back & $<10^{-9}$ & 10 \\
+Force & Two-body $|\mathbf F|=Gm_1m_2/r^2$ and attractive & $10^{-10}$ rel. & 15 \\
+Third law & $\sum_i\mathbf F_i=0$ for five random bodies & $10^{-12}\max|F|$ & 10 \\
+Momentum & Total momentum constant over 2{,}000 steps & $10^{-10}$ & 15 \\
+Motion & Bodies released from rest move & non-zero & 5 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Energy.} With $\Delta t=0.01\times2\pi/\omega$, velocity Verlet's peak relative energy error is $(\omega\Delta t)^2/4=9.87\times10^{-4}$, independent of $\omega$. The threshold of $2\times10^{-3}$ allows a factor of two. (An earlier version of the code comment and documentation gave the estimate as $(\omega\Delta t)^2/8$; the calibration in Section~\ref{sec:calibration} showed that the peak is twice this, and the documentation has been corrected.)
+
+\paragraph{Order.} The oscillator is integrated to $t=5.25$ periods, close to a zero crossing where phase error dominates, with $n=400$, 800 and 1{,}600 steps; the observed order is computed from consecutive errors against $\cos\omega t$.
+
+\paragraph{Reversibility.} Velocity Verlet is symmetric in time, so reversing the velocity and integrating back recovers the initial state to rounding error.
+
+\paragraph{Forces and conservation.} The force check places two bodies at a random separation and angle; the third-law and momentum checks use five bodies with random masses, positions and velocities.
+
+\subsection{Implementation}
+Each check is a pytest function receiving the submission as a fixture and a seeded generator. A driver runs pytest, reads the JUnit XML report, applies the weights and prints a per-check report including the failure message. A Docker image fixes the Python version and libraries \cite{boettiger2015docker}. The grader's own tests run in continuous integration on Python 3.10, 3.11 and 3.12.
+
+%=====================================================================
+\section{Evaluation method}\label{sec:method}
+
+\subsection{Submissions}
+Fourteen submissions were graded (Table~\ref{tab:subs}). Three are released with the grader (reference, forward Euler, stored output). Eleven were written for this study to represent errors seen in practice and plausible alternatives. Each variant changes exactly one routine; the others are imported from the reference, so each isolates one fault.
+
+\begin{table}[ht]
+\centering\small
+\caption{Submissions used in the mutation analysis. ``Should pass'' indicates whether the submission correctly implements a symplectic, time-reversible second-order method with correct forces.}
+\label{tab:subs}
+\begin{tabularx}{\linewidth}{@{}lXc@{}}
+\toprule
+Submission & Change from the reference & Should pass \\
+\midrule
+Velocity Verlet (reference) & --- & yes \\
+Leapfrog KDK & Kick--drift--kick leapfrog, algebraically equivalent & yes \\
+Forward Euler & First-order explicit integrator throughout & no \\
+Symplectic Euler & Semi-implicit Euler: symplectic, first order & no \\
+RK2 midpoint & Explicit midpoint: second order, not symplectic & no \\
+RK4 & Classical Runge--Kutta: fourth order, not symplectic & no \\
+Verlet, new accel.\ only & Velocity updated with $a_{k+1}$ only & no \\
+Time step halved & Advances by $\Delta t/2$ per step & no \\
+Repulsive gravity & Sign of the force reversed & no \\
+$1/r$ force law & Force $\propto1/r$ instead of $1/r^2$ & no \\
+One-sided pair forces & Loop over $i<j$ updates only body $i$ & no \\
+Euler $N$-body only & Oscillator and forces correct; $N$-body uses forward Euler & no \\
+Frozen $N$-body & $N$-body routine returns its inputs & no \\
+Stored output & Pre-computed trajectory, zero forces, no motion & no \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Protocol}
+Each submission was graded with seeds 1000--1039 (40 runs). For each seed the score and the pass or fail status of every check were recorded. Separately, for the eight oscillator integrators, the raw quantity behind each oscillator check (peak energy error, observed order, reversal error) was computed with the same parameter distributions and seeds, to show how far each method lies from each threshold. All scripts are in the \texttt{study/} folder of the repository.
+
+%=====================================================================
+\section{Results}\label{sec:results}
+
+\subsection{Scores}
+Figure~\ref{fig:heatmap} shows the pass rate of every check for every submission, with mean scores. Table~\ref{tab:scores} summarises the scores.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.92\linewidth]{fig_heatmap.pdf}
+\caption{Pass rate of each check over 40 seeds for the fourteen submissions. Mean score out of 100 in brackets.}
+\label{fig:heatmap}
+\end{figure}
+
+\begin{table}[ht]
+\centering\small
+\caption{Scores over 40 seeds.}
+\label{tab:scores}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Submission & Min & Max & Mean \\
+\midrule
+Velocity Verlet (reference) & 100 & 100 & 100.0 \\
+Leapfrog KDK & 100 & 100 & 100.0 \\
+Euler $N$-body only & 100 & 100 & 100.0 \\
+Frozen $N$-body & 95 & 95 & 95.0 \\
+One-sided pair forces & 90 & 90 & 90.0 \\
+$1/r$ force law & 85 & 85 & 85.0 \\
+Repulsive gravity & 85 & 85 & 85.0 \\
+RK4 & 75 & 85 & 78.2 \\
+Time step halved & 75 & 75 & 75.0 \\
+RK2 midpoint & 70 & 70 & 70.0 \\
+Forward Euler & 55 & 55 & 55.0 \\
+Symplectic Euler & 55 & 55 & 55.0 \\
+Verlet, new accel.\ only & 55 & 55 & 55.0 \\
+Stored output & 25 & 25 & 25.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{No false negatives.} Both correct submissions scored 100 on every seed. The leapfrog submission is written differently from the reference but is algebraically the same method, and the property checks accept it, which an output-matching grader with tight tolerances would also do but a code-matching grader would not.
+
+\paragraph{Detection of faults.} Ten of the eleven faulty submissions lost marks on every seed. Each fault was caught by the checks one would predict: integrator faults by energy, order and reversibility; force faults by the force or third-law check; the frozen $N$-body routine by the motion check; stored output by every check that depends on the random inputs. Every faulty integrator except RK4 failed at least two oscillator checks.
+
+\paragraph{One undetected fault.} The submission that advances the $N$-body system with forward Euler, while implementing the oscillator and forces correctly, scored 100 on every seed. The $N$-body checks test the forces, momentum conservation and motion; forward Euler conserves momentum exactly for pairwise forces that obey the third law, and it moves the bodies. No check tested the accuracy or stability of the $N$-body integrator.
+
+\paragraph{Trivially satisfied conservation.} The stored-output submission earns 25 points from the third-law and momentum checks, which zero forces and unchanged velocities satisfy exactly; the frozen $N$-body routine passes momentum conservation for the same reason. Conservation laws are necessary properties of correct dynamics, but code that does nothing satisfies them.
+
+\subsection{Calibration of tolerances}\label{sec:calibration}
+Figure~\ref{fig:metrics} and Table~\ref{tab:margins} show the raw quantities.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{fig_metrics.pdf}
+\caption{Raw quantities behind two checks for eight oscillator integrators, 40 seeds each; dashed lines are the thresholds. Forward Euler's energy error ($\sim10^{85}$) is drawn at the edge of the axis.}
+\label{fig:metrics}
+\end{figure}
+
+\begin{table}[ht]
+\centering\small
+\caption{Median raw quantities over 40 seeds (range in brackets where it varies).}
+\label{tab:margins}
+\begin{tabularx}{\linewidth}{@{}lccX@{}}
+\toprule
+Integrator & Peak energy error & Observed order & Reversal error \\
+\midrule
+Velocity Verlet & $9.9\times10^{-4}$ & 2.00 & $1.8\times10^{-15}$ [$1.7\times10^{-16}$, $9.5\times10^{-15}$] \\
+Leapfrog KDK & $9.9\times10^{-4}$ & 2.00 & $8.9\times10^{-16}$ [$1.2\times10^{-16}$, $6.6\times10^{-15}$] \\
+RK4 & $4.3\times10^{-5}$ & 4.00 & $1.2\times10^{-9}$ [$2.5\times10^{-10}$, $1.8\times10^{-9}$] \\
+Time step halved & $2.5\times10^{-4}$ & 0.00 & $1.5\times10^{-15}$ \\
+Symplectic Euler & $3.2\times10^{-2}$ & 1.14 & $9.6\times10^{-3}$ \\
+RK2 midpoint & $2.2\times10^{-1}$ & 2.00 & $5.2\times10^{-5}$ \\
+Verlet, new accel.\ only & $1.0$ & 1.36 & $2.2\times10^{-1}$ \\
+Forward Euler & $3.6\times10^{85}$ & 2.97 & $8.0\times10^{-1}$ \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Energy.} The reference's peak error, $9.87\times10^{-4}$, equals $(\omega\Delta t)^2/4$ to three significant figures on every seed, giving a margin of 2.0 below the threshold. The nearest failing method, symplectic Euler, lies 16 times above the threshold. Two non-Verlet methods pass the energy check because their errors are smaller than Verlet's: RK4, which is very accurate over 500 periods, and the halved-time-step variant, which integrates with a smaller step. Energy alone therefore cannot identify the method; it must be combined with order and reversibility.
+
+\paragraph{Order.} Second-order methods give 2.00 and RK4 gives 4.00. Forward Euler gives 2.97 rather than 1: at these step sizes its amplitude grows strongly, so the errors are not in the asymptotic regime. The check still fails it, but the reported ``order'' should not be read as the method's formal order. The halved-step variant gives zero because its error does not decrease with $\Delta t$: it never reaches the correct final time.
+
+\paragraph{Reversibility.} Symmetric methods return to the start within $10^{-14}$. RK4's reversal error lies between $2.5\times10^{-10}$ and $1.8\times10^{-9}$, straddling the $10^{-9}$ threshold, so RK4 passed this check on 32\% of seeds and its score varied between 75 and 85. A threshold of $10^{-12}$ would separate symmetric from non-symmetric methods by more than two orders of magnitude on both sides.
+
+\subsection{Extending the \texorpdfstring{$N$}{N}-body checks}\label{sec:extension}
+Three additional checks were designed to close the gap and evaluated on all fourteen submissions over the same 40 seeds:
+\begin{enumerate}
+\item \textbf{Orbit energy.} A two-body system with random masses on an eccentric orbit ($e=0.36$) is integrated for five periods in 4{,}000 steps; the relative change in total energy must be below $10^{-6}$.
+\item \textbf{$N$-body reversal.} The same run is reversed; the bodies must return within $10^{-9}$.
+\item \textbf{Half orbit.} A circular two-body orbit integrated for half a period must leave the bodies diametrically opposite their starting points within $10^{-3}$.
+\end{enumerate}
+
+\begin{table}[ht]
+\centering\footnotesize
+\caption{Raw quantities for the three proposed $N$-body checks over 40 seeds (maximum unless stated).}
+\label{tab:ext}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Submission & Orbit energy error & Reversal error & Half-orbit error (min--max) \\
+\midrule
+Reference; oscillator and force variants & $1.5\times10^{-14}$ & $2.6\times10^{-13}$ & $4.3\times10^{-6}$--$1.1\times10^{-5}$ \\
+Euler $N$-body only & $3.6\times10^{-1}$ & $1.2$ & $1.2\times10^{-2}$--$2.8\times10^{-2}$ \\
+Forward Euler & $3.6\times10^{-1}$ & $1.2$ & $1.2\times10^{-2}$--$2.8\times10^{-2}$ \\
+Repulsive gravity & $2.9$ & $1.3\times10^{-14}$ & $1.7$--$4.1$ \\
+Frozen $N$-body & $0$ & $0$ & $0.84$--$2.0$ \\
+Stored output & $0$ & $0$ & $0.84$--$2.0$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+All three checks fail the Euler $N$-body submission on every seed, with margins of more than four orders of magnitude between it and the reference on orbit energy and reversal. The frozen and stored-output submissions pass the energy and reversal checks trivially (nothing changes) but fail the half-orbit check by a factor of nearly a thousand, confirming that dynamical checks must accompany conservation checks.
+
+%=====================================================================
+\section{Discussion}\label{sec:discussion}
+
+\paragraph{What the mutation analysis shows.} The grader behaved as designed for every fault that touched a routine it tested, and it accepted a correct method written differently. Its one blind spot was structural: the assignment has two integrators, and only one was tested for integrator properties. This is the kind of gap that mutation analysis is designed to reveal \cite{papadakis2019mutation}, and it was found with a few dozen lines of seeded faults before any student exploited it.
+
+\paragraph{Design rules.} The results suggest the following rules for property-based grading of numerical physics:
+\begin{enumerate}
+\item \textbf{Test every integrator for integrator properties.} Each routine that advances a system in time needs its own energy, order or reversibility check.
+\item \textbf{Pair conservation checks with dynamical checks.} Conservation laws are satisfied by code that does nothing; checks such as the half-orbit test or the motion test are needed to exclude it. Conservation checks should carry modest weight.
+\item \textbf{Derive tolerances, then measure margins.} Deriving a threshold from theory is necessary but not sufficient; measuring the intended method and plausible alternatives over many seeds exposed both an incorrect constant in the documentation and a threshold inside an alternative method's error range.
+\item \textbf{Leave clear gaps on both sides.} A threshold should sit well away from the intended method and from the nearest wrong one; where the gap is many orders of magnitude, as for reversibility, place the threshold in the middle of it.
+\item \textbf{Report raw quantities, not only pass or fail.} The failure message (``energy error grows to $10^{85}$'', ``observed orders [2.97, 2.49]'') is what turns a mark into feedback, in line with evidence that feedback is most effective when it carries task- and process-level information \cite{wisniewski2020feedback}.
+\end{enumerate}
+
+\paragraph{What property checks do not assess.} The checks reward correct numerical behaviour. They do not assess code quality, documentation or written explanation, which reviews of automated assessment identify as under-served by existing tools \cite{messer2024review}, and which still need human marking.
+
+\paragraph{The status of RK4.} Whether RK4 should pass depends on the learning objective. If the aim is a symplectic, time-reversible integrator, as here, RK4 should fail reversibility consistently, which the recommended $10^{-12}$ threshold achieves. If the aim is any accurate integrator, the order and reversibility checks should be replaced by an accuracy check. The grader makes this choice explicit rather than implicit in a stored output.
+
+%=====================================================================
+\section{Limitations}
+\begin{itemize}
+\item The faulty submissions were written by the author. They represent common errors but are not a sample of real student work, and real submissions may combine faults.
+\item The study covers one assignment. Other assignments need their own properties, tolerances and mutation analysis.
+\item The proposed $N$-body checks were evaluated in this study but are not yet part of the released grader; the reversibility threshold of the release remains $10^{-9}$.
+\item Randomised inputs defeat stored output but not a correct method copied from elsewhere.
+\item Submissions run with the grader's permissions unless isolated in the container.
+\end{itemize}
+
+\section{Conclusion}
+Grading numerical physics by its physical and numerical properties, on randomised inputs and with tolerances derived from the intended method, separated correct from incorrect submissions reliably in this study: both correct methods scored full marks on all 40 seeds, and ten of eleven faults lost marks on every seed. Mutation analysis found the one untested integrator, and calibration of raw quantities found one threshold placed too close to an alternative method and one incorrect constant in the documentation. Both kinds of finding are cheap to obtain and would be expensive to discover in a live course. The next steps are to add the three $N$-body checks and the tighter reversibility threshold to the released grader, and to evaluate it on real, anonymised student submissions.
+
+%=====================================================================
+\section*{Data and code availability}
+The grader, the three released submissions and documentation are archived at\\ \href{https://doi.org/10.5281/zenodo.24863494}{doi:10.5281/zenodo.24863494} and available at \url{https://github.com/dr-davismunene/physics-assessment-grader} under the MIT licence. The eleven additional submissions and the analysis script used in this paper are in the \texttt{study/} folder of the same repository; \texttt{python study/mutation\_study.py} reproduces every table and figure.
+
+\section*{Author contributions}
+D.M.\ designed the grader and the study, wrote the checks, submissions and analysis code, and wrote the manuscript.
+
+\section*{Use of AI tools}
+An AI assistant (Claude, Anthropic) was used to help draft and typeset this manuscript, write analysis scripts and prepare the figures. The author reviewed all content and takes responsibility for it. All results were produced by the code in the repository.
+
+\section*{Funding}
+This work received no specific funding.
+
+\section*{Competing interests}
+The author declares no competing interests.
+
+%=====================================================================
+\begin{thebibliography}{99}\small
+\bibitem{aapt2016}
+AAPT Undergraduate Curriculum Task Force (E.~Behringer, chair),
+\emph{AAPT Recommendations for Computational Physics in the Undergraduate Physics Curriculum},
+American Association of Physics Teachers, 2016.
+
+\bibitem{caballero2024nphys}
+M.~D.~Caballero and T.~O.~B.~Odden,
+``Computing in physics education,''
+\emph{Nature Physics} 20, pp.~339--341, 2024.
+
+\bibitem{messer2024review}
+M.~Messer, N.~C.~C.~Brown, M.~K\"olling, and M.~Shi,
+``Automated grading and feedback tools for programming education: A systematic review,''
+\emph{ACM Transactions on Computing Education} 24(1), 2024. doi:10.1145/3636515.
+
+\bibitem{paiva2022review}
+J.~C.~Paiva, J.~P.~Leal, and \'A.~Figueira,
+``Automated assessment in computer science education: A state-of-the-art review,''
+\emph{ACM Transactions on Computing Education} 22(3), 2022. doi:10.1145/3513140.
+
+\bibitem{chen2018metamorphic}
+T.~Y.~Chen, F.-C.~Kuo, H.~Liu, P.-L.~Poon, D.~Towey, T.~H.~Tse, and Z.~Q.~Zhou,
+``Metamorphic testing: A review of challenges and opportunities,''
+\emph{ACM Computing Surveys} 51(1), article~4, 2018. doi:10.1145/3143561.
+
+\bibitem{papadakis2019mutation}
+M.~Papadakis, M.~Kintis, J.~Zhang, Y.~Jia, Y.~Le~Traon, and M.~Harman,
+``Mutation testing advances: An analysis and survey,''
+\emph{Advances in Computers} 112, Elsevier, 2019.
+
+\bibitem{leimkuhler2015md}
+B.~Leimkuhler and C.~Matthews,
+\emph{Molecular Dynamics: With Deterministic and Stochastic Numerical Methods},
+Interdisciplinary Applied Mathematics 39, Springer, 2015. doi:10.1007/978-3-319-16375-8.
+
+\bibitem{boettiger2015docker}
+C.~Boettiger,
+``An introduction to Docker for reproducible research,''
+\emph{ACM SIGOPS Operating Systems Review} 49(1), pp.~71--79, 2015. doi:10.1145/2723872.2723882.
+
+\bibitem{kortemeyer2023grading}
+G.~Kortemeyer,
+``Toward AI grading of student problem solutions in introductory physics: A feasibility study,''
+\emph{Physical Review Physics Education Research} 19, 020163, 2023.
+
+\bibitem{wisniewski2020feedback}
+B.~Wisniewski, K.~Zierer, and J.~Hattie,
+``The power of feedback revisited: A meta-analysis of educational feedback research,''
+\emph{Frontiers in Psychology} 10, 3087, 2020. doi:10.3389/fpsyg.2019.03087.
+\end{thebibliography}
+
+%=====================================================================
+\appendix
+\clearpage
+\section{Representative faulty submissions}\label{app:mutants}
+Each variant replaces one routine of the reference.
+
+\paragraph{Symplectic Euler.}
+\begin{lstlisting}[language=Python]
+for i in range(n):
+    vs[i+1] = vs[i] - dt*omega**2*xs[i]
+    xs[i+1] = xs[i] + dt*vs[i+1]
+\end{lstlisting}
+
+\paragraph{Verlet with the new acceleration only.}
+\begin{lstlisting}[language=Python]
+for i in range(n):
+    a = -omega**2*xs[i]
+    xs[i+1] = xs[i] + vs[i]*dt + 0.5*a*dt**2
+    vs[i+1] = vs[i] - omega**2*xs[i+1]*dt
+\end{lstlisting}
+
+\paragraph{One-sided pair forces.}
+\begin{lstlisting}[language=Python]
+for i in range(len(pos)):
+    for j in range(i+1, len(pos)):
+        d = pos[j] - pos[i]
+        f[i] += g*masses[i]*masses[j]*d/np.linalg.norm(d)**3
+\end{lstlisting}
+
+\paragraph{Forward Euler for the \texorpdfstring{$N$}{N}-body system only.}
+\begin{lstlisting}[language=Python]
+for _ in range(n):
+    acc = gravity_forces(pos, masses, g)/masses[:, None]
+    pos = pos + vel*dt
+    vel = vel + acc*dt
+\end{lstlisting}
+
+\section{Proposed half-orbit check}
+\begin{lstlisting}[language=Python]
+def test_half_orbit(sub, rng):
+    m = rng.uniform(0.5, 2.0, 2); r = rng.uniform(0.8, 1.5); M = m.sum()
+    pos = np.array([[-m[1]/M*r, 0], [m[0]/M*r, 0]])
+    v = np.sqrt(M/r)
+    vel = np.array([[0, -m[1]/M*v], [0, m[0]/M*v]])
+    T = 2*np.pi*np.sqrt(r**3/M)
+    p, _ = sub.simulate_nbody(pos, vel, m, 1.0, (T/2)/1000, 1000)
+    assert np.max(np.abs(np.asarray(p) + pos)) < 1e-3
+\end{lstlisting}
+
+\end{document}
