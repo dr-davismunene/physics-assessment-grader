@@ -1,6 +1,9 @@
 # Physics Assessment Grader
 
-![tests](https://github.com/dr-davismunene/physics-assessment-grader/actions/workflows/tests.yml/badge.svg)
+[![tests](https://github.com/dr-davismunene/physics-assessment-grader/actions/workflows/tests.yml/badge.svg)](https://github.com/dr-davismunene/physics-assessment-grader/actions/workflows/tests.yml)
+![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue)
+![License: MIT](https://img.shields.io/badge/license-MIT-green)
+![Code style: ruff](https://img.shields.io/badge/lint-ruff-informational)
 
 A Docker-based, pytest-driven grader for computational physics assignments. It marks a student's code on **physical and numerical properties of the answer**: energy drift, convergence order, time reversibility, Newton's third law and momentum conservation. It does not compare against one stored output, so a submission cannot pass by returning pre-computed numbers.
 
@@ -40,10 +43,17 @@ Abbreviated report for the forward-Euler submission (full output in `docs/exampl
 Score: 55 / 100
 ```
 
+## Installation
+
+```bash
+git clone https://github.com/dr-davismunene/physics-assessment-grader.git
+cd physics-assessment-grader
+pip install -r requirements.txt
+```
+
 ## Run it
 
 ```bash
-pip install -r requirements.txt
 python grade.py submissions/euler_solution.py     # grade one file
 pytest -q                                         # test the grader itself
 ```
@@ -53,8 +63,9 @@ With Docker, every student is graded in an identical environment:
 ```bash
 docker build -t physics-grader .
 docker run --rm physics-grader submissions/reference_solution.py
-docker run --rm -v "$PWD/my_answer.py:/grader/answer.py" physics-grader answer.py
+docker run --rm --network none -v "$PWD/my_answer.py:/grader/answer.py" physics-grader answer.py
 ```
+
 
 ## Submission interface
 
@@ -65,6 +76,29 @@ simulate_oscillator(x0, v0, dt, n, omega)        # -> (xs, vs), arrays of length
 gravity_forces(pos, masses, g)                   # -> (N, 2) array of forces
 simulate_nbody(pos, vel, masses, g, dt, n)       # -> (final_pos, final_vel)
 ```
+
+## Project structure
+
+```
+physics-assessment-grader/
+├── grade.py                     runs the checks and prints a weighted report
+├── grader/checks/               the physics checks (oscillator and N-body)
+├── submissions/                 reference, forward-Euler and hard-coded examples
+├── tests/test_grader.py         tests that the grader rewards and catches the right things
+├── Dockerfile                   identical grading environment for every student
+├── docs/example_report.txt
+└── .github/workflows/           runs lint and tests on every push
+```
+
+## Scope and limitations
+
+- Submissions run with the grader's own permissions; for untrusted code, run each one in the Docker container with no network access.
+- Covers one assignment (oscillator and N-body); new assignments need their own checks and weights.
+- Randomised inputs stop stored answers, but a determined student could still copy a correct method from elsewhere.
+
+## Citation
+
+If this code helps your work, please cite it using the metadata in [`CITATION.cff`](CITATION.cff), or use GitHub's **Cite this repository** button.
 
 ## Author
 
