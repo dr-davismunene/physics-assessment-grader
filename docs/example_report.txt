@@ -1,0 +1,14 @@
+
+Submission: submissions/euler_solution.py
+
+  [PASS] test_two_body_force_magnitude               15 pts  
+  [PASS] test_newtons_third_law                      10 pts  
+  [PASS] test_momentum_conserved                     15 pts  
+  [PASS] test_bodies_actually_move_under_gravity      5 pts  
+  [FAIL] test_energy_drift_is_bounded                20 pts  AssertionError: assert np.float64(3.610120705426161e+85) < 0.002
+  [PASS] test_period_matches_theory                  10 pts  
+  [FAIL] test_second_order_convergence               15 pts  AssertionError: observed orders [2.96968532 2.48866184]
+  [FAIL] test_time_reversible                        10 pts  assert (np.float64(0.5344412360612182) < 1e-09)
+
+Score: 55 / 100
+
