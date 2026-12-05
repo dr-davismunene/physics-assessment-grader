@@ -39,7 +39,7 @@ Abbreviated report for the forward-Euler submission (full output in `docs/exampl
 
 ```
   [FAIL] test_energy_drift_is_bounded      20 pts  energy error grows to ~10^85
-  [FAIL] test_second_order_convergence     15 pts  observed orders [1.50 1.24]
+  [FAIL] test_second_order_convergence     15 pts  observed orders [2.97 2.49]
   [FAIL] test_time_reversible              10 pts
 Score: 55 / 100
 ```
