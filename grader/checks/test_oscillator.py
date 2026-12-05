@@ -16,7 +16,7 @@ def test_energy_drift_is_bounded(sub, rng):
     dt = 0.01 * 2 * np.pi / omega
     xs, vs = sub.simulate_oscillator(rng.uniform(0.5, 2.0), 0.0, dt, 50_000, omega)
     e = energy(np.asarray(xs), np.asarray(vs), omega)
-    # Velocity Verlet energy error scales as (omega dt)^2 / 8 ~ 5e-4; allow 4x margin.
+    # Velocity Verlet peak relative energy error is (omega dt)^2 / 4 ~ 9.9e-4 here; allow 2x margin.
     assert np.max(np.abs(e / e[0] - 1)) < 2e-3
 
 

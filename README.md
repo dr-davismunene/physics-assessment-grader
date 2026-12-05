@@ -16,7 +16,7 @@ Every run draws fresh random parameters (frequencies, masses, positions), and ea
 
 | Check | Property tested | Tolerance and reason | Points |
 |---|---|---|---|
-| Energy drift | Energy error stays bounded over 500 periods | `< 2×10⁻³`; velocity Verlet error ≈ (ωΔt)²/8 | 20 |
+| Energy drift | Energy error stays bounded over 500 periods | `< 2×10⁻³`; velocity Verlet peak error = (ωΔt)²/4 ≈ 9.9×10⁻⁴ | 20 |
 | Period | Measured period equals 2π/ω | `< 5×10⁻⁴` relative | 10 |
 | Convergence order | Halving Δt cuts the error by about four times | observed order 1.8–2.2 | 15 |
 | Time reversibility | Running forward then backward returns to the start | `< 10⁻⁹` | 10 |
